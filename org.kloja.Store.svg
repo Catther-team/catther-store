@@ -1,0 +1,129 @@
+#!/usr/bin/python3 -I
+"""Parte da KLoja que roda como root (chamada pelo pkexec).
+
+Só aceita quatro ações e nomes de pacotes que existem de verdade no APT.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+NOME = re.compile(r"[a-z0-9][a-z0-9+.-]*[a-z0-9+.](:[a-z0-9-]+)?")
+AMBIENTE = {
+    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+    "DEBIAN_FRONTEND": "noninteractive",
+    "LC_ALL": "C.UTF-8",
+}
+APT = [
+    "/usr/bin/apt-get", "-y",
+    "-o", "APT::Status-Fd=1",
+    "-o", "DPkg::Lock::Timeout=60",
+    "-o", "Dpkg::Options::=--force-confdef",
+    "-o", "Dpkg::Options::=--force-confold",
+]
+
+
+def existe(pacote):
+    # Exige o nome exato: o apt-get trataria um nome inexistente como regex.
+    saida = subprocess.run(
+        ["/usr/bin/apt-cache", "pkgnames", "--", pacote],
+        env=AMBIENTE, capture_output=True, text=True, check=False).stdout
+    return pacote.split(":")[0] in saida.split()
+
+
+ID_FLATPAK = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+")
+FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+FLATPAK = "/usr/bin/flatpak"
+
+
+def ativar_flathub():
+    """Adiciona o Flathub para todo o sistema e garante que está ativado."""
+    if not os.path.exists(FLATPAK):
+        sys.exit("O Flatpak não está instalado.")
+    existentes = subprocess.run(
+        [FLATPAK, "remotes", "--system", "--show-disabled", "--columns=name"],
+        env=AMBIENTE, capture_output=True, text=True, check=False).stdout.split()
+    passos = [["remote-modify", "--enable", "flathub"]]
+    if "flathub" not in existentes:  # só vai à rede se ainda não existir
+        passos.insert(0, ["remote-add", "--if-not-exists", "flathub", FLATHUB])
+    for passo in passos:
+        codigo = subprocess.run(
+            [FLATPAK, passo[0], "--system", *passo[1:]],
+            env=AMBIENTE, check=False).returncode
+        if codigo:
+            sys.exit(f"Falha ao configurar o Flathub (código {codigo}).")
+    # Baixa a lista de apps; se a rede falhar, o Flathub continua configurado.
+    subprocess.run([FLATPAK, "update", "--system", "--appstream",
+                    "--noninteractive"], env=AMBIENTE, check=False)
+    sys.exit(0)
+
+
+def flatpak(acao, ids):
+    """Instala/remove/atualiza apps do Flathub (sempre para todo o sistema)."""
+    if not os.path.exists(FLATPAK):
+        sys.exit("O Flatpak não está instalado.")
+    for app_id in ids:
+        if not ID_FLATPAK.fullmatch(app_id):
+            sys.exit(f"ID inválido: {app_id!r}")
+    if acao != "flatpak-atualizar" and not ids:
+        sys.exit("ação inválida")
+    if acao == "flatpak-instalar":
+        # Remoto fixo: nunca vem do usuário.
+        passos = [[FLATPAK, "install", "--system", "--noninteractive", "-y",
+                   "flathub", *ids]]
+    elif acao == "flatpak-remover":
+        passos = [[FLATPAK, "uninstall", "--system", "--noninteractive", "-y", *ids],
+                  [FLATPAK, "uninstall", "--system", "--noninteractive", "-y",
+                   "--unused"]]
+    else:
+        passos = [[FLATPAK, "update", "--system", "--noninteractive", "-y", *ids]]
+    for i, comando in enumerate(passos):
+        codigo = subprocess.run(comando, env=AMBIENTE, check=False).returncode
+        if codigo and i == 0:
+            sys.exit(codigo)
+    sys.exit(0)
+
+
+def atualizar_catalogo():
+    codigo = subprocess.run([*APT, "update"], env=AMBIENTE, check=False).returncode
+    if os.path.exists(FLATPAK):  # também a lista de apps do Flathub (se houver)
+        subprocess.run([FLATPAK, "update", "--system", "--appstream",
+                        "--noninteractive"], env=AMBIENTE, check=False)
+    sys.exit(codigo)
+
+
+def main(argumentos):
+    if not argumentos:
+        sys.exit("uso: kloja-helper AÇÃO [--permitir-remocoes] [pacotes]")
+    acao, *resto = argumentos
+    permitir = resto[:1] == ["--permitir-remocoes"]
+    pacotes = resto[1:] if permitir else resto
+
+    if acao == "ativar-flathub" and not resto:
+        ativar_flathub()
+    elif acao in ("flatpak-instalar", "flatpak-remover", "flatpak-atualizar"):
+        flatpak(acao, resto)
+    elif acao == "atualizar-catalogo" and not resto:
+        atualizar_catalogo()
+    elif acao in ("instalar", "remover", "atualizar") and pacotes:
+        for pacote in pacotes:
+            if not NOME.fullmatch(pacote) or not existe(pacote):
+                sys.exit(f"pacote inválido: {pacote!r}")
+        if acao == "remover":
+            comando = [*APT, "remove", "--", *pacotes]
+        else:
+            comando = [*APT, "install"]
+            if acao == "atualizar":
+                comando.append("--only-upgrade")
+            if not permitir:
+                comando.append("--no-remove")
+            comando += ["--", *pacotes]
+    else:
+        sys.exit("ação inválida")
+
+    os.execve(comando[0], comando, AMBIENTE)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

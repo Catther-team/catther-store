@@ -1,0 +1,2 @@
+#!/bin/sh
+PYTHONPATH=/usr/share/kloja exec /usr/bin/python3 -P -m kloja "$@"

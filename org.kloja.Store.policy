@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=KLoja
+GenericName=Loja de aplicativos
+GenericName[en]=App Store
+Comment=Encontre, instale e atualize aplicativos
+Exec=kloja %u
+Icon=org.kloja.Store
+Terminal=false
+Categories=Qt;KDE;System;PackageManager;
+Keywords=loja;store;apps;instalar;programas;
+MimeType=x-scheme-handler/appstream;
+StartupNotify=true
+Actions=biblioteca;
+
+[Desktop Action biblioteca]
+Name=Atualizações e instalados
+Exec=kloja --biblioteca
