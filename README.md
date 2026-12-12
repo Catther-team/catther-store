@@ -98,4 +98,4 @@ A navegação e a busca funcionam. Para instalar, remover ou atualizar apps é p
 
 ## Licença
 
-[MIT](LICENSE)
+[gnu 3.0](LICENSE)
