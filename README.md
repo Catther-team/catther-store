@@ -104,6 +104,8 @@ A navegação e a busca funcionam. Para instalar, remover ou atualizar apps é p
 - O flatpak já está sendo testado sua compatibilidade.
 - O catálogo depende dos dados AppStream da distribuição; apps sem metadados não aparecem.
 
-## Licença
 
-GNU 3.0
+## Autoria
+
+Escrito por IA (Claude, Anthropic) sob direção e revisão humana. Quem publicar ou
+redistribuir este projeto deve manter este aviso.
