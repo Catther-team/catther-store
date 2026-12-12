@@ -1,219 +1,233 @@
-"""Peças visuais: cartões, grade responsiva e banner de destaque."""
+"""Conversa com o sistema: pacotes instalados, atualizações e transações."""
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+import os
+import re
+import shutil
+import subprocess
 
-# palette(...) faz as cores acompanharem o esquema de cores do Plasma.
-ESTILO = """
-QFrame#cartao, QFrame#miniatura {
-    background: palette(button); border: 1px solid palette(mid); border-radius: 8px;
+from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, pyqtSignal
+
+AJUDANTE = "/usr/libexec/kloja-helper"
+
+# A loja se recusa a remover estes pacotes (sem eles o desktop não abre).
+PROTEGIDOS = {
+    "apt", "dpkg", "systemd", "sudo", "sddm", "plasma-desktop",
+    "plasma-workspace", "kwin-wayland", "kwin-x11", "kloja",
 }
-QFrame#cartao:hover, QFrame#cartao:focus, QFrame#miniatura:hover,
-QFrame#miniatura:focus, QFrame#miniatura[ativo="true"] {
-    border: 2px solid palette(highlight);
-}
-QFrame#fonte {
-    background: palette(button); border: 1px solid palette(mid); border-radius: 8px;
-}
-QFrame#destaque { background: palette(alternate-base); border-radius: 12px; }
-QFrame#lateral { background: palette(alternate-base); }
-QFrame#lateral QToolButton {
-    border: none; border-radius: 6px; padding: 8px 2px;
-}
-QFrame#lateral QToolButton:hover { background: palette(button); }
-QFrame#lateral QToolButton:checked {
-    background: palette(button); border-left: 3px solid palette(highlight);
-}
-QLabel#titulo { font-size: 22pt; font-weight: 600; }
-QLabel#secao { font-size: 14pt; font-weight: 600; }
-QLabel#nome { font-weight: 600; }
-"""
 
 
-def rotulo(texto, nome="", quebra=False):
-    """QLabel em texto puro (dados do catálogo nunca viram HTML aqui)."""
-    r = QLabel()
-    r.setTextFormat(Qt.TextFormat.PlainText)
-    r.setText(texto)
-    r.setWordWrap(quebra)
-    if nome:
-        r.setObjectName(nome)
-    return r
+def _saida(comando, tempo=60):
+    ambiente = dict(os.environ, LC_ALL="C")
+    try:
+        return subprocess.run(
+            comando, env=ambiente, capture_output=True, text=True,
+            check=False, timeout=tempo).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
 
 
-class Clicavel(QFrame):
-    clicado = pyqtSignal()
+def instalados():
+    texto = _saida(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n"])
+    return {
+        linha.split()[0] for linha in texto.splitlines()
+        if linha.endswith(" installed")
+    }
 
-    def __init__(self, nome, parent=None):
+
+def atualizaveis():
+    texto = _saida(["apt-get", "-s", "upgrade", "--with-new-pkgs"])
+    return set(re.findall(r"^Inst (\S+) \[", texto, re.MULTILINE))
+
+
+def flatpak_instalados():
+    """IDs dos apps Flatpak instalados para todo o sistema."""
+    if not shutil.which("flatpak"):
+        return set()
+    texto = _saida(["flatpak", "list", "--system", "--app",
+                    "--columns=application"])
+    return {linha.strip() for linha in texto.splitlines() if linha.strip()}
+
+
+def flatpak_atualizaveis():
+    if not shutil.which("flatpak"):
+        return set()
+    texto = _saida(["flatpak", "remote-ls", "--system", "--updates", "--app",
+                    "--columns=application"], tempo=40)
+    return {linha.strip() for linha in texto.splitlines() if linha.strip()}
+
+
+def flatpak_estado():
+    """(flatpak instalado?, Flathub: None | "ativo" | "desativado")."""
+    if not shutil.which("flatpak"):
+        return False, None
+    try:
+        texto = _saida(["flatpak", "remotes", "--show-disabled", "--columns=name,url,options"])
+    except OSError:
+        return True, None
+    estado = None
+    for linha in texto.splitlines():
+        campos = linha.split("\t")
+        if len(campos) >= 2 and "flathub.org" in campos[1]:
+            desativado = len(campos) > 2 and "disabled" in campos[2]
+            if not desativado:
+                return True, "ativo"
+            estado = "desativado"
+    return True, estado
+
+
+def abrir(desktop_id):
+    caminho = os.path.join("/usr/share/applications", desktop_id)
+    if not os.path.isfile(caminho):
+        return False
+    if shutil.which("kioclient"):
+        comando = ["kioclient", "exec", caminho]
+    elif shutil.which("gio"):
+        comando = ["gio", "launch", caminho]
+    else:
+        return False
+    subprocess.Popen(comando, start_new_session=True)
+    return True
+
+
+def disponivel_sair():
+    """True se há um barramento de sessão (Plasma) para pedir o logout."""
+    from PyQt6.QtDBus import QDBusConnection
+    return QDBusConnection.sessionBus().isConnected()
+
+
+def sair_da_sessao():
+    """Abre o diálogo de logout do Plasma (o usuário ainda confirma)."""
+    from PyQt6.QtDBus import QDBusConnection, QDBusInterface
+    QDBusInterface("org.kde.LogoutPrompt", "/LogoutPrompt",
+                   "org.kde.LogoutPrompt", QDBusConnection.sessionBus()
+                   ).call("promptLogout")
+
+
+ID_FLATPAK = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+")
+
+
+def abrir_flatpak(app_id):
+    if not ID_FLATPAK.fullmatch(app_id) or not shutil.which("flatpak"):
+        return False
+    subprocess.Popen(["flatpak", "run", app_id], start_new_session=True)
+    return True
+
+
+def notificar(titulo, texto):
+    """Notificação nativa do Plasma."""
+    if shutil.which("notify-send"):
+        subprocess.Popen(
+            ["notify-send", "--app-name=KLoja", "--icon=org.kloja.Store",
+             titulo, texto]
+        )
+
+
+class Transacao(QObject):
+    """Simula a operação, pede confirmação se preciso e executa como root."""
+
+    progresso = pyqtSignal(int, str)           # porcentagem (-1 = indefinida)
+    confirmar = pyqtSignal(list, list)         # pacotes novos, removidos
+    terminou = pyqtSignal(bool, str)           # sucesso, mensagem
+
+    def __init__(self, acao, pacotes=(), parent=None):
         super().__init__(parent)
-        self.setObjectName(nome)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.acao = acao                       # instalar | remover | atualizar | catalogo | ativar-flathub | flatpak-*
+        self.pacotes = list(pacotes)
+        self._remocoes = []
+        self._resto = ""
+        self._erros = []
+        self._processo = None
 
-    def mouseReleaseEvent(self, evento):
-        if (evento.button() == Qt.MouseButton.LeftButton
-                and self.rect().contains(evento.position().toPoint())):
-            self.clicado.emit()
-
-    def keyPressEvent(self, evento):
-        if evento.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.clicado.emit()
-        else:
-            super().keyPressEvent(evento)
-
-
-class Cartao(Clicavel):
-    LARGURA = 176
-
-    def __init__(self, app, imagens, estado):
-        super().__init__("cartao")
-        self.setFixedSize(self.LARGURA, 236)
-        self.setToolTip(app.resumo)
-        self.setAccessibleName(app.nome)
-        caixa = QVBoxLayout(self)
-        caixa.setContentsMargins(14, 18, 14, 12)
-        icone = QLabel()
-        imagens.icone(icone, app, 80)
-        caixa.addWidget(icone, alignment=Qt.AlignmentFlag.AlignHCenter)
-        caixa.addStretch()
-        nome = rotulo("", "nome")
-        nome.setText(nome.fontMetrics().elidedText(
-            app.nome, Qt.TextElideMode.ElideRight, self.LARGURA - 44))
-        caixa.addWidget(nome)
-        resumo = rotulo(app.resumo, quebra=True)
-        resumo.setFixedHeight(resumo.fontMetrics().lineSpacing() * 2)
-        resumo.setAlignment(Qt.AlignmentFlag.AlignTop)
-        resumo.setEnabled(False)
-        caixa.addWidget(resumo)
-        caixa.addSpacing(6)
-        caixa.addWidget(rotulo(estado))
-
-
-class Grade(QWidget):
-    """Grade que muda o número de colunas conforme a largura da janela."""
-
-    def __init__(self, linhas_max=0):
-        super().__init__()
-        self.linhas_max = linhas_max
-        self.cartoes = []
-        self.colunas = 0
-        self.layout_grade = QGridLayout(self)
-        self.layout_grade.setContentsMargins(0, 0, 0, 0)
-        self.layout_grade.setSpacing(14)
-        self.layout_grade.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-    def preencher(self, cartoes):
-        for antigo in self.cartoes:
-            self.layout_grade.removeWidget(antigo)
-            antigo.hide()
-            antigo.deleteLater()
-        self.cartoes = cartoes
-        self.colunas = 0
-        self._organizar()
-
-    def _organizar(self):
-        colunas = max(1, (self.width() + 14) // (Cartao.LARGURA + 14))
-        if colunas == self.colunas:
+    def iniciar(self):
+        if self.acao in ("catalogo", "ativar-flathub", "flatpak-instalar",
+                         "flatpak-atualizar"):
+            self.executar()
             return
-        self.colunas = colunas
-        limite = colunas * self.linhas_max if self.linhas_max else len(self.cartoes)
-        for i, cartao in enumerate(self.cartoes):
-            self.layout_grade.removeWidget(cartao)
-            cartao.setParent(self)
-            cartao.setVisible(i < limite)
-            if i < limite:
-                self.layout_grade.addWidget(cartao, i // colunas, i % colunas)
+        if self.acao == "flatpak-remover":  # nada a simular: só confirmar
+            self.confirmar.emit([], list(self.pacotes))
+            return
+        self.progresso.emit(-1, "Verificando dependências…")
+        argumentos = {
+            "instalar": ["install"],
+            "remover": ["remove"],
+            "atualizar": ["install", "--only-upgrade"],
+        }[self.acao]
+        self._processo = QProcess(self)
+        ambiente = QProcessEnvironment.systemEnvironment()
+        ambiente.insert("LC_ALL", "C")
+        self._processo.setProcessEnvironment(ambiente)
+        self._processo.finished.connect(self._simulado)
+        self._processo.start("apt-get", ["-s", *argumentos, "--", *self.pacotes])
 
-    def resizeEvent(self, evento):
-        super().resizeEvent(evento)
-        self._organizar()
+    def _simulado(self, codigo, _estado):
+        saida = bytes(self._processo.readAllStandardOutput()).decode(errors="replace")
+        if codigo != 0:
+            erro = bytes(self._processo.readAllStandardError()).decode(errors="replace")
+            self.terminou.emit(False, erro.strip() or saida.strip())
+            return
+        novos = re.findall(r"^Inst (\S+)", saida, re.MULTILINE)
+        self._remocoes = re.findall(r"^Remv (\S+)", saida, re.MULTILINE)
+        bloqueados = sorted(
+            {p.split(":")[0] for p in self._remocoes} & PROTEGIDOS
+        )
+        if bloqueados:
+            self.terminou.emit(
+                False,
+                "Operação bloqueada: ela removeria pacotes essenciais do "
+                "sistema: " + ", ".join(bloqueados),
+            )
+        elif self.acao == "remover" or self._remocoes:
+            self.confirmar.emit(novos, self._remocoes)  # a janela decide
+        else:
+            self.executar()
 
+    def executar(self):
+        argumentos = ["atualizar-catalogo" if self.acao == "catalogo" else self.acao]
+        if self._remocoes and self.acao != "remover":
+            argumentos.append("--permitir-remocoes")
+        argumentos += self.pacotes
+        if os.geteuid() == 0:
+            programa = AJUDANTE
+        else:
+            programa, argumentos = "pkexec", [AJUDANTE, *argumentos]
+        self.progresso.emit(-1, "Aguardando autorização…")
+        self._processo = QProcess(self)
+        self._processo.readyReadStandardOutput.connect(self._ler)
+        self._processo.readyReadStandardError.connect(self._ler_erro)
+        self._processo.finished.connect(self._fim)
+        self._processo.errorOccurred.connect(self._falha_ao_iniciar)
+        self._processo.start(programa, argumentos)
 
-class Destaque(QWidget):
-    """Banner rotativo com miniaturas, como na página inicial das lojas."""
+    def _ler(self):
+        self._resto += bytes(self._processo.readAllStandardOutput()).decode(errors="replace")
+        *linhas, self._resto = self._resto.split("\n")
+        for linha in linhas:
+            partes = linha.split(":")
+            if partes[0] not in ("dlstatus", "pmstatus") or len(partes) < 4:
+                achado = re.search(r"(\d{1,3})%", linha)
+                if achado and self.acao.startswith("flatpak"):
+                    self.progresso.emit(min(int(achado.group(1)), 100),
+                                        "Baixando do Flathub…")
+                continue
+            try:
+                porcento = int(float(partes[-2] if partes[0] == "dlstatus" else partes[2]))
+            except ValueError:
+                porcento = -1
+            texto = "Baixando…" if partes[0] == "dlstatus" else "Aplicando alterações…"
+            self.progresso.emit(porcento, texto)
 
-    abrir = pyqtSignal(object)
+    def _ler_erro(self):
+        texto = bytes(self._processo.readAllStandardError()).decode(errors="replace")
+        self._erros = (self._erros + texto.splitlines())[-12:]
 
-    def __init__(self, imagens):
-        super().__init__()
-        self.imagens = imagens
-        self.apps = []
-        self.atual = 0
-        caixa = QVBoxLayout(self)
-        caixa.setContentsMargins(0, 0, 0, 0)
+    def _falha_ao_iniciar(self, erro):
+        if erro == QProcess.ProcessError.FailedToStart:
+            self.terminou.emit(False, "Não foi possível iniciar o pkexec/ajudante.")
 
-        banner = QFrame()
-        banner.setObjectName("destaque")
-        banner.setMinimumHeight(240)
-        linha = QHBoxLayout(banner)
-        linha.setContentsMargins(36, 24, 48, 24)
-        textos = QVBoxLayout()
-        textos.addStretch()
-        self.titulo = rotulo("", "titulo", quebra=True)
-        self.resumo = rotulo("", quebra=True)
-        textos.addWidget(self.titulo)
-        textos.addWidget(self.resumo)
-        textos.addSpacing(12)
-        botao = QPushButton("Ver detalhes")
-        botao.clicked.connect(lambda: self.abrir.emit(self.apps[self.atual]))
-        textos.addWidget(botao, alignment=Qt.AlignmentFlag.AlignLeft)
-        textos.addStretch()
-        linha.addLayout(textos, 1)
-        self.icone = QLabel()
-        linha.addWidget(self.icone)
-        caixa.addWidget(banner)
-
-        self.faixa = QHBoxLayout()
-        self.faixa.setSpacing(10)
-        caixa.addLayout(self.faixa)
-        self.miniaturas = []
-
-        self.relogio = QTimer(self)
-        self.relogio.setInterval(6000)
-        self.relogio.timeout.connect(
-            lambda: self.mostrar((self.atual + 1) % len(self.apps)))
-
-    def preencher(self, apps):
-        self.relogio.stop()
-        for antiga in self.miniaturas:
-            antiga.hide()
-            antiga.deleteLater()
-        self.miniaturas = []
-        self.apps = apps[:5]
-        self.setVisible(bool(self.apps))
-        for i, app in enumerate(self.apps):
-            mini = Clicavel("miniatura")
-            mini.setFixedHeight(64)
-            mini.setMinimumWidth(60)
-            mini.setAccessibleName(app.nome)
-            mini.setToolTip(app.nome)
-            linha = QHBoxLayout(mini)
-            icone = QLabel()
-            self.imagens.icone(icone, app, 40)
-            linha.addWidget(icone, alignment=Qt.AlignmentFlag.AlignCenter)
-            mini.clicado.connect(lambda i=i: self.mostrar(i))
-            self.faixa.addWidget(mini)
-            self.miniaturas.append(mini)
-        if self.apps:
-            self.mostrar(0)
-            self.relogio.start()
-
-    def mostrar(self, indice):
-        self.atual = indice
-        app = self.apps[indice]
-        self.titulo.setText(app.nome)
-        self.resumo.setText(app.resumo)
-        # QLabel novo a cada troca: um download atrasado não troca o ícone errado.
-        novo = QLabel()
-        self.imagens.icone(novo, app, 144)
-        self.icone.parentWidget().layout().replaceWidget(self.icone, novo)
-        self.icone.hide()
-        self.icone.deleteLater()
-        self.icone = novo
-        for i, mini in enumerate(self.miniaturas):
-            mini.setProperty("ativo", i == indice)
-            mini.style().unpolish(mini)
-            mini.style().polish(mini)
+    def _fim(self, codigo, _estado):
+        if codigo == 0:
+            self.terminou.emit(True, "Concluído.")
+        elif codigo == 126:
+            self.terminou.emit(False, "Autorização cancelada.")
+        else:
+            self.terminou.emit(False, "\n".join(self._erros) or f"Erro {codigo}.")

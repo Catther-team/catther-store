@@ -1,11 +1,4 @@
-# KLoja/catther-store
-
-> **Esse projeto é mantido pela Catther development.** O projeto foi escrito para o [projeto Doortable](https://github.com/Catther-team/Doortable).
-
-> **Este projeto foi feito por IA.** O código, a documentação e este README foram
-> escritos pelo Claude (IA da Anthropic), a partir de pedidos e revisões de uma pessoa.
-> Foi testado só de forma limitada (veja "Estado" no fim) e pode ter erros: leia e teste
-> antes de usar em produção ou de distribuir.
+# KLoja
 
 Loja de aplicativos simples para o **KDE Plasma**, escrita em Python com Qt 6 e inspirada na Microsoft Store.
 
@@ -101,11 +94,8 @@ A navegação e a busca funcionam. Para instalar, remover ou atualizar apps é p
 
 - Só funciona em sistemas com **APT**. Não instala Snap nem pacotes de outras distribuições.
 - O Flathub é configurado só para o sistema inteiro, não por usuário.
-- O flatpak já está sendo testado sua compatibilidade.
 - O catálogo depende dos dados AppStream da distribuição; apps sem metadados não aparecem.
 
+## Licença
 
-## Autoria
-
-Escrito por IA (Claude, Anthropic) sob direção e revisão humana. Quem publicar ou
-redistribuir este projeto deve manter este aviso.
+[MIT](LICENSE)
